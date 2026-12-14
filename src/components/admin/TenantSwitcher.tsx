@@ -29,11 +29,18 @@ export default function TenantSwitcher({
   const handleChange = async (value: string) => {
     setSwitching(true);
     try {
-      await fetch("/api/admin/tenant", {
+      const res = await fetch("/api/admin/tenant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ pesantrenId: value }),
       });
+      if (res.ok && typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("az-tenant-changed", {
+            detail: { pesantrenId: value },
+          })
+        );
+      }
       router.refresh();
     } finally {
       setSwitching(false);

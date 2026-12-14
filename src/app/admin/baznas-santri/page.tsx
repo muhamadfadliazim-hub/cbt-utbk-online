@@ -37,6 +37,7 @@ interface OverviewStat {
   nsp: string;
   adminEmail: string | null;
   santriCount: number;
+  sudahToCount?: number;
   logbookCount: number;
   totalAnggaran: number;
 }
@@ -97,7 +98,8 @@ export default function BaznasSantriPage() {
   const [logHadir, setLogHadir] = useState<number>(6);
   const [logKet, setLogKet] = useState("");
 
-  const fetchBaznasData = useCallback(async (targetPesantrenId?: string) => {
+  const fetchBaznasData = useCallback(async (targetPesantrenId?: string, targetTab?: "dts" | "tryout" | "logbook") => {
+    await Promise.resolve();
     setLoading(true);
     try {
       const qs = targetPesantrenId ? `?pesantrenId=${encodeURIComponent(targetPesantrenId)}` : "";
@@ -111,6 +113,12 @@ export default function BaznasSantriPage() {
       setSantriList(data.santriList || []);
       setTryoutSummary(data.tryoutSummary || null);
       setLogbookList(data.logbookList || []);
+      setSelectedSantriForTo(null);
+      setToPaketFilter("ALL");
+      setToKelasFilter("ALL");
+      if (targetTab) {
+        setActiveTab(targetTab);
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -119,10 +127,26 @@ export default function BaznasSantriPage() {
   }, []);
 
   useEffect(() => {
-    fetchBaznasData();
+    const params = new URLSearchParams(window.location.search);
+    const initialPesantren = params.get("pesantrenId") || undefined;
+    const rawTab = params.get("tab");
+    const initialTab =
+      rawTab === "dts" || rawTab === "tryout" || rawTab === "logbook" ? rawTab : undefined;
+    void Promise.resolve().then(() => fetchBaznasData(initialPesantren, initialTab));
+
+    const handleTenantChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ pesantrenId?: string }>).detail;
+      const nextId = detail?.pesantrenId;
+      fetchBaznasData(nextId && nextId !== "ALL" ? nextId : undefined);
+    };
+    window.addEventListener("az-tenant-changed", handleTenantChanged);
+    return () => window.removeEventListener("az-tenant-changed", handleTenantChanged);
   }, [fetchBaznasData]);
 
-  const handleSwitchPesantren = async (targetId: string) => {
+  const handleSwitchPesantren = async (targetId: string, targetTab?: "dts" | "tryout" | "logbook") => {
+    if (targetTab) {
+      setActiveTab(targetTab);
+    }
     setSaving(true);
     try {
       await fetch("/api/admin/tenant", {
@@ -528,18 +552,26 @@ export default function BaznasSantriPage() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "12px" }}>
             {overviewStats.map((st) => {
               const isSelected = st.id === activePesantrenId;
+              const sudahTo = st.sudahToCount ?? 0;
               return (
-                <button
+                <div
                   key={st.id}
-                  onClick={() => handleSwitchPesantren(st.id)}
-                  disabled={saving}
+                  onClick={() => !saving && handleSwitchPesantren(st.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && !saving) {
+                      e.preventDefault();
+                      handleSwitchPesantren(st.id);
+                    }
+                  }}
                   style={{
                     textAlign: "left",
                     padding: "14px 16px",
                     borderRadius: "14px",
                     border: isSelected ? "2px solid #059669" : "1px solid #E2E8F0",
                     background: isSelected ? "#ECFDF5" : "#F8FAFC",
-                    cursor: "pointer",
+                    cursor: saving ? "wait" : "pointer",
                     transition: "all 0.15s",
                   }}
                 >
@@ -553,12 +585,37 @@ export default function BaznasSantriPage() {
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                  <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center" }}>
                     <span>👥 {st.santriCount} Santri</span>
+                    <span style={{ fontWeight: "700", color: sudahTo > 0 ? "#047857" : "var(--text-muted)" }}>
+                      📝 {sudahTo}/{st.santriCount} Sudah TO
+                    </span>
                     <span>📘 {st.logbookCount} Logbook</span>
                     {st.adminEmail && <span>🔐 {st.adminEmail}</span>}
                   </div>
-                </button>
+                  <div style={{ marginTop: "10px", display: "flex", justifyContent: "flex-end" }}>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSwitchPesantren(st.id, "tryout");
+                      }}
+                      style={{
+                        background: isSelected ? "#059669" : "white",
+                        color: isSelected ? "white" : "#047857",
+                        border: "1px solid #A7F3D0",
+                        padding: "5px 11px",
+                        borderRadius: "8px",
+                        fontSize: "0.78rem",
+                        fontWeight: "700",
+                        cursor: saving ? "wait" : "pointer",
+                      }}
+                    >
+                      Lihat Rekap TO →
+                    </button>
+                  </div>
+                </div>
               );
             })}
           </div>

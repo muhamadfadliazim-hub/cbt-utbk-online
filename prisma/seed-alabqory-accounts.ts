@@ -1,16 +1,15 @@
-import "dotenv/config";
-import crypto from "crypto";
-import { Pool } from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, ExamType } from "@prisma/client";
-import { DEFAULT_PESANTREN_SEED } from "../src/lib/baznasSeed";
+import {
+  SantriAccountSeed,
+  createSeedPrismaClient,
+  ensurePesantrenTenants,
+  ensurePonpesAdmins,
+  loadSeedEnv,
+  seedPonpesSantriAccounts,
+} from "./seed-pesantren-helper";
 
-const connectionString =
-  process.env.DATABASE_URL || "postgresql://muhamadfadliazim@localhost:5300/az_academy_cbt";
-const pool = new Pool({ connectionString });
-const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+loadSeedEnv();
 
-const SANTRI_AL_ABQORY: { name: string; gender: "L" | "P" }[] = [
+const SANTRI_AL_ABQORY: SantriAccountSeed[] = [
   { name: "AZKA HABIBURRAHMAN", gender: "L" },
   { name: "FATIHAMDI KAYSAN HADI", gender: "L" },
   { name: "MUHAMMAD HAIDAR FATHURRIZIEQ", gender: "L" },
@@ -47,88 +46,14 @@ const SANTRI_AL_ABQORY: { name: string; gender: "L" | "P" }[] = [
   { name: "SHIFNY NAADIYA AFILLAH", gender: "P" },
 ];
 
-const PASS_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-
-function makeEmailSlug(fullName: string): string {
-  return fullName
-    .normalize("NFKD")
-    .replace(/[`'’]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ".")
-    .replace(/^\.+|\.+$/g, "");
-}
-
-function makeIndividualPassword(prefix: string, index: number, seedKey: string): string {
-  const hash = crypto.createHash("sha256").update(`${prefix}:${index}:${seedKey}`).digest();
-  let code = "";
-  for (let i = 0; i < 6; i++) {
-    code += PASS_ALPHABET[hash[i] % PASS_ALPHABET.length];
-  }
-  return `${prefix}${String(index).padStart(2, "0")}-${code}`;
-}
-
-const PONPES_ADMINS = [
-  {
-    id: "usr_admin_alabqory",
-    pesantrenId: "pesantren-1",
-    schoolName: "Pondok Pesantren Al Abqory",
-    name: "Admin Pondok Pesantren Al Abqory",
-    email: "admin.alabqory@az.cbt",
-    password: makeIndividualPassword("ABQADM", 1, "alabqory-ponpes-admin"),
-  },
-  {
-    id: "usr_admin_nurulbantaniy",
-    pesantrenId: "pesantren-2",
-    schoolName: "Pondok Pesantren Nurul Bantaniy",
-    name: "Admin Pondok Pesantren Nurul Bantaniy",
-    email: "admin.nurulbantaniy@az.cbt",
-    password: makeIndividualPassword("BNTADM", 2, "nurul-bantaniy-ponpes-admin"),
-  },
-];
+const { prisma, pool } = createSeedPrismaClient();
 
 async function main() {
   // 1. Ensure only the 2 official pesantren tenants exist cleanly with updated adminEmail
-  for (const p of DEFAULT_PESANTREN_SEED) {
-    await prisma.pesantren.upsert({
-      where: { id: p.id },
-      update: {
-        namaPesantren: p.namaPesantren,
-        adminEmail: p.adminEmail,
-      },
-      create: p,
-    });
-  }
+  await ensurePesantrenTenants(prisma);
 
   // 2. Create standalone Admin accounts for each Ponpes (terisolasi per managedPesantrenId)
-  for (const adm of PONPES_ADMINS) {
-    await prisma.user.upsert({
-      where: { email: adm.email },
-      update: {
-        name: adm.name,
-        password: adm.password,
-        role: "ADMIN",
-        isApproved: true,
-        isPremium: true,
-        pesantrenId: adm.pesantrenId,
-        managedPesantrenId: adm.pesantrenId,
-        schoolName: adm.schoolName,
-        allowedExamTypes: [ExamType.SNBT, ExamType.TKA_SD, ExamType.TKA_SMP, ExamType.TKA_SMA],
-      },
-      create: {
-        id: adm.id,
-        name: adm.name,
-        email: adm.email,
-        password: adm.password,
-        role: "ADMIN",
-        isApproved: true,
-        isPremium: true,
-        pesantrenId: adm.pesantrenId,
-        managedPesantrenId: adm.pesantrenId,
-        schoolName: adm.schoolName,
-        allowedExamTypes: [ExamType.SNBT, ExamType.TKA_SD, ExamType.TKA_SMP, ExamType.TKA_SMA],
-      },
-    });
-  }
+  const admins = await ensurePonpesAdmins(prisma);
 
   // 3. Remove legacy placeholder dummy santri (*.santri@az.cbt) from Al Abqory
   await prisma.baznasSantri.deleteMany({
@@ -139,87 +64,16 @@ async function main() {
   });
 
   // 4. Upsert 34 standalone individual santri accounts (User + BaznasSantri)
-  const usedEmails = new Set<string>();
-  const credentialsReport: { no: number; name: string; email: string; password: string; gender: string }[] = [];
-
-  for (let i = 0; i < SANTRI_AL_ABQORY.length; i++) {
-    const no = i + 1;
-    const item = SANTRI_AL_ABQORY[i];
-    const baseSlug = makeEmailSlug(item.name);
-    let email = `${baseSlug}@alabqory.az.cbt`;
-    if (usedEmails.has(email)) {
-      email = `${baseSlug}.${no}@alabqory.az.cbt`;
-    }
-    usedEmails.add(email);
-
-    const password = makeIndividualPassword("ABQ", no, item.name);
-    const userId = `usr_abqory_${String(no).padStart(2, "0")}`;
-    const santriId = `bsb_abqory_${String(no).padStart(2, "0")}`;
-    const nisn = `202601${String(no).padStart(4, "0")}`;
-
-    await prisma.user.upsert({
-      where: { email },
-      update: {
-        name: item.name,
-        password,
-        role: "STUDENT",
-        isApproved: true,
-        isPremium: true,
-        pesantrenId: "pesantren-1",
-        managedPesantrenId: null,
-        schoolName: "Pondok Pesantren Al Abqory",
-        allowedExamTypes: [ExamType.SNBT, ExamType.TKA_SMA],
-      },
-      create: {
-        id: userId,
-        name: item.name,
-        email,
-        password,
-        role: "STUDENT",
-        isApproved: true,
-        isPremium: true,
-        pesantrenId: "pesantren-1",
-        managedPesantrenId: null,
-        schoolName: "Pondok Pesantren Al Abqory",
-        allowedExamTypes: [ExamType.SNBT, ExamType.TKA_SMA],
-      },
-    });
-
-    await prisma.baznasSantri.upsert({
-      where: { id: santriId },
-      update: {
-        pesantrenId: "pesantren-1",
-        name: item.name,
-        nisn,
-        gender: item.gender,
-        kelas: "XII",
-        emailLogin: email,
-        passwordLogin: password,
-      },
-      create: {
-        id: santriId,
-        pesantrenId: "pesantren-1",
-        name: item.name,
-        nisn,
-        gender: item.gender,
-        kelas: "XII",
-        asnaf: "MISKIN",
-        hafalanJuz: 0,
-        prestasi: "",
-        targetUniv1: "",
-        targetMajor1: "",
-        targetUniv2: "",
-        targetMajor2: "",
-        tryoutScores: "[]",
-        averageScore: 0,
-        statusKelulusan: "BELUM_DIUMUMKAN",
-        emailLogin: email,
-        passwordLogin: password,
-      },
-    });
-
-    credentialsReport.push({ no, name: item.name, email, password, gender: item.gender });
-  }
+  const credentialsReport = await seedPonpesSantriAccounts(prisma, {
+    pesantrenId: "pesantren-1",
+    schoolName: "Pondok Pesantren Al Abqory",
+    emailDomain: "alabqory.az.cbt",
+    passwordPrefix: "ABQ",
+    userIdPrefix: "usr_abqory_",
+    santriIdPrefix: "bsb_abqory_",
+    nisnPrefix: "202601",
+    santriList: SANTRI_AL_ABQORY,
+  });
 
   const [dbUsersAlAbqory, dbSantriAlAbqory, dbAdmins] = await Promise.all([
     prisma.user.count({ where: { pesantrenId: "pesantren-1", role: "STUDENT" } }),
@@ -232,7 +86,7 @@ async function main() {
   ]);
 
   console.log("=== AKUN ADMIN PONPES (BERDIRI SENDIRI PER PESANTREN) ===");
-  for (const adm of PONPES_ADMINS) {
+  for (const adm of admins) {
     console.log(`${adm.schoolName} | Email: ${adm.email} | Password: ${adm.password}`);
   }
   console.log("DB Admins Verified:", JSON.stringify(dbAdmins));
@@ -252,4 +106,3 @@ main()
     await prisma.$disconnect();
     await pool.end();
   });
-

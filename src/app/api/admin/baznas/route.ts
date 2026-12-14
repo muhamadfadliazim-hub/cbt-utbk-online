@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getAdminTenantContext } from "@/lib/tenant";
-import { enrichSantriWithAttempts } from "@/lib/baznasSync";
+import { countSudahToByPesantren, enrichSantriWithAttempts } from "@/lib/baznasSync";
 
 function serializeSantri(row: any) {
   let tryoutScores = [];
@@ -57,23 +57,28 @@ export async function GET(req: Request) {
 
     let overviewStats: any[] = [];
     if (ctx.isSuperAdmin) {
-      const counts = await prisma.baznasSantri.groupBy({
-        by: ["pesantrenId"],
-        _count: { _all: true },
-      });
-      const logCounts = await prisma.baznasLogbook.groupBy({
-        by: ["pesantrenId"],
-        _count: { _all: true },
-      });
+      const [counts, logCounts, sudahToMap] = await Promise.all([
+        prisma.baznasSantri.groupBy({
+          by: ["pesantrenId"],
+          _count: { _all: true },
+        }),
+        prisma.baznasLogbook.groupBy({
+          by: ["pesantrenId"],
+          _count: { _all: true },
+        }),
+        countSudahToByPesantren(ctx.pesantrenList.map((p) => p.id)),
+      ]);
       overviewStats = ctx.pesantrenList.map((p) => {
         const sCount = counts.find((c) => c.pesantrenId === p.id)?._count._all || 0;
         const lCount = logCounts.find((c) => c.pesantrenId === p.id)?._count._all || 0;
+        const sudahToCount = sudahToMap.get(p.id) || 0;
         return {
           id: p.id,
           namaPesantren: p.namaPesantren,
           nsp: p.nsp,
           adminEmail: p.adminEmail,
           santriCount: sCount,
+          sudahToCount,
           logbookCount: lCount,
           totalAnggaran: sCount * p.anggaranPerSantri,
         };

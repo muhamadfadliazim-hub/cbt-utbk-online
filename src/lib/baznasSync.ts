@@ -268,6 +268,65 @@ export async function enrichSantriWithAttempts(
 }
 
 /**
+ * Computes how many BaznasSantri rows in each pesantren have at least one
+ * recorded manual tryout score or completed CBT attempt.
+ */
+export async function countSudahToByPesantren(pesantrenIds: string[]): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (pesantrenIds.length === 0) return result;
+
+  const [santriRows, completedUsers] = await Promise.all([
+    prisma.baznasSantri.findMany({
+      where: { pesantrenId: { in: pesantrenIds } },
+      select: { pesantrenId: true, name: true, emailLogin: true, tryoutScores: true },
+    }),
+    prisma.user.findMany({
+      where: {
+        pesantrenId: { in: pesantrenIds },
+        role: "STUDENT",
+        attempts: {
+          some: {
+            OR: [{ endTime: { not: null } }, { score: { not: null } }],
+          },
+        },
+      },
+      select: { pesantrenId: true, name: true, email: true },
+    }),
+  ]);
+
+  const emailSetByPesantren = new Map<string, Set<string>>();
+  const nameSetByPesantren = new Map<string, Set<string>>();
+  for (const u of completedUsers) {
+    if (!u.pesantrenId) continue;
+    if (u.email) {
+      const set = emailSetByPesantren.get(u.pesantrenId) || new Set<string>();
+      set.add(u.email.trim().toLowerCase());
+      emailSetByPesantren.set(u.pesantrenId, set);
+    }
+    if (u.name) {
+      const set = nameSetByPesantren.get(u.pesantrenId) || new Set<string>();
+      set.add(normalizeName(u.name));
+      nameSetByPesantren.set(u.pesantrenId, set);
+    }
+  }
+
+  for (const s of santriRows) {
+    const manualScores = parseManualScores(s.tryoutScores);
+    const hasManualOrSynced = manualScores.length > 0;
+    const emailKey = String(s.emailLogin || "").trim().toLowerCase();
+    const hasLiveAttempt =
+      (emailKey && emailSetByPesantren.get(s.pesantrenId)?.has(emailKey)) ||
+      nameSetByPesantren.get(s.pesantrenId)?.has(normalizeName(s.name));
+
+    if (hasManualOrSynced || hasLiveAttempt) {
+      result.set(s.pesantrenId, (result.get(s.pesantrenId) || 0) + 1);
+    }
+  }
+
+  return result;
+}
+
+/**
  * Synchronizes a submitting student's CBT attempts back to their matching
  * BaznasSantri record(s) when present. Safe no-op for non-santri students.
  */

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { 
   SantriBaznas, 
@@ -14,10 +14,8 @@ export default function LpjBaznasPage() {
   const [santriList, setSantriList] = useState<SantriBaznas[]>([]);
   const [logbookList, setLogbookList] = useState<LogbookBimbingan[]>([]);
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const pesantrenId = params.get("pesantrenId");
-    const qs = pesantrenId ? `?pesantrenId=${encodeURIComponent(pesantrenId)}` : "";
+  const fetchLpjData = useCallback((targetPesantrenId?: string | null) => {
+    const qs = targetPesantrenId ? `?pesantrenId=${encodeURIComponent(targetPesantrenId)}` : "";
 
     fetch(`/api/admin/baznas${qs}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
@@ -29,6 +27,19 @@ export default function LpjBaznasPage() {
       })
       .catch((err) => console.error(err));
   }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    fetchLpjData(params.get("pesantrenId"));
+
+    const handleTenantChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ pesantrenId?: string }>).detail;
+      const nextId = detail?.pesantrenId;
+      fetchLpjData(nextId && nextId !== "ALL" ? nextId : null);
+    };
+    window.addEventListener("az-tenant-changed", handleTenantChanged);
+    return () => window.removeEventListener("az-tenant-changed", handleTenantChanged);
+  }, [fetchLpjData]);
 
   const handlePrint = () => {
     window.print();
@@ -55,7 +66,7 @@ export default function LpjBaznasPage() {
         border: "1px solid #E2E8F0"
       }}>
         <Link 
-          href="/admin/baznas-santri"
+          href={profile?.id ? `/admin/baznas-santri?pesantrenId=${encodeURIComponent(profile.id)}` : "/admin/baznas-santri"}
           style={{
             display: "inline-flex",
             alignItems: "center",
