@@ -17,14 +17,18 @@ import {
   TrendingUp,
   RotateCcw,
   Clock,
+  Download,
 } from "lucide-react";
 import { resetStudentAttempts, resetSingleAttempt } from "@/actions/exam";
 import { SantriAttemptRecap } from "@/lib/baznasSeed";
 import {
   computeAttemptAnalytics,
+  downloadCombinedStudentRaportsPdf,
   downloadExcelWorkbook,
   downloadPdfReport,
+  downloadStudentRaportPdf,
   shortSubtestLabel,
+  StudentRaportPayload,
 } from "@/lib/tryoutAnalytics";
 
 export interface ReportStudentUser {
@@ -59,7 +63,8 @@ export default function ScoresClient({
   const [userList, setUserList] = useState<ReportStudentUser[]>(users);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
-  const [exportingType, setExportingType] = useState<"EXCEL" | "PDF" | null>(null);
+  const [exportingType, setExportingType] = useState<"EXCEL" | "PDF" | "RAPORT_ALL" | null>(null);
+  const [exportingUserId, setExportingUserId] = useState<string | null>(null);
 
   // Filters
   const [search, setSearch] = useState("");
@@ -517,6 +522,120 @@ export default function ScoresClient({
     }
   };
 
+  const buildStudentRaportPayload = (
+    user: ReportStudentUser,
+    specificAttempt?: SantriAttemptRecap
+  ): StudentRaportPayload | null => {
+    const rankedParticipants = [...participatingStudents].sort(
+      (a, b) =>
+        (b.latestAttempt?.score ?? b.avgScore) - (a.latestAttempt?.score ?? a.avgScore)
+    );
+    const cohortCount = rankedParticipants.length;
+    const cohortAvg =
+      cohortCount > 0
+        ? Math.round(
+            rankedParticipants.reduce(
+              (acc, r) => acc + (r.latestAttempt?.score ?? r.avgScore),
+              0
+            ) / cohortCount
+          )
+        : undefined;
+    const cohortHighest =
+      cohortCount > 0
+        ? rankedParticipants[0].latestAttempt?.score ?? rankedParticipants[0].avgScore
+        : undefined;
+    const rankIdx = rankedParticipants.findIndex((r) => r.user.id === user.id);
+    const rowInScope = rankedParticipants.find((r) => r.user.id === user.id);
+    const targetAttempt = specificAttempt || rowInScope?.latestAttempt || user.attempts[0];
+    if (!targetAttempt) return null;
+
+    return {
+      id: user.id,
+      name: user.name,
+      identifierLabel: "Email",
+      identifierValue: user.email,
+      pesantrenName: user.schoolName || activeScopeName || "AZ Academy CBT",
+      programLabel: activeScopeName
+        ? `EVALUASI TRYOUT CBT • ${activeScopeName.toUpperCase()}`
+        : "RAPORT HASIL EVALUASI TRYOUT • AZ ACADEMY CBT",
+      targetUniv1: user.snbpTargetUniv || undefined,
+      targetMajor1: user.snbpTargetMajor || undefined,
+      packageTitle: targetAttempt.examTitle,
+      examType: targetAttempt.examType,
+      dateIso: targetAttempt.completedAt,
+      totalScore: targetAttempt.score,
+      isIRT: targetAttempt.isIRT,
+      subscores: (targetAttempt.subscores || []).map((sub) => ({
+        category: sub.subject,
+        score: sub.score,
+        correctCount: sub.correct,
+        totalQuestions: sub.total,
+      })),
+      rank: rankIdx >= 0 ? rankIdx + 1 : undefined,
+      cohortCount: cohortCount > 0 ? cohortCount : undefined,
+      cohortAvg,
+      cohortHighest,
+    };
+  };
+
+  const handleExportSingleRaport = async (
+    user: ReportStudentUser,
+    specificAttempt?: SantriAttemptRecap
+  ) => {
+    const busyKey = specificAttempt ? `${user.id}:${specificAttempt.attemptId}` : user.id;
+    setExportingUserId(busyKey);
+    try {
+      const payload = buildStudentRaportPayload(user, specificAttempt);
+      if (!payload) {
+        alert("Peserta belum memiliki riwayat sesi tryout yang selesai.");
+        return;
+      }
+      const safeName = user.name.trim().replace(/[^a-zA-Z0-9]+/g, "_");
+      const dateStr = new Date().toISOString().split("T")[0];
+      const accentRgb: [number, number, number] =
+        user.pesantrenId || activeScopeName ? [6, 95, 70] : [30, 58, 138];
+      await downloadStudentRaportPdf({
+        filename: `Raport_${safeName}_${dateStr}.pdf`,
+        student: payload,
+        accentRgb,
+        footerText: `AZ Academy CBT • ${user.schoolName || activeScopeName || "Laporan Evaluasi Peserta"}`,
+      });
+    } catch (err) {
+      console.error("Export Raport PDF peserta gagal:", err);
+      alert("Gagal membuat file Raport PDF.");
+    } finally {
+      setExportingUserId(null);
+    }
+  };
+
+  const handleExportAllRaports = async () => {
+    const payloads = participatingStudents
+      .map((row) => buildStudentRaportPayload(row.user, row.latestAttempt ?? undefined))
+      .filter((p): p is StudentRaportPayload => p !== null);
+
+    if (payloads.length === 0) {
+      alert("Belum ada peserta yang menyelesaikan ujian pada filter ini.");
+      return;
+    }
+
+    setExportingType("RAPORT_ALL");
+    try {
+      const dateStr = new Date().toISOString().split("T")[0];
+      const accentRgb: [number, number, number] = activeScopeName ? [6, 95, 70] : [30, 58, 138];
+      await downloadCombinedStudentRaportsPdf({
+        filename: `Raport_Semua_Peserta_${dateStr}.pdf`,
+        students: payloads,
+        accentRgb,
+        footerText: `AZ Academy CBT • ${activeScopeName || "Raport Evaluasi Akademik"}`,
+      });
+    } catch (err) {
+      console.error("Export Raport Gabungan gagal:", err);
+      alert("Gagal membuat file Raport Gabungan PDF.");
+    } finally {
+      setExportingType(null);
+    }
+  };
+
   if (selectedUser) {
     return (
       <div style={{ maxWidth: "1240px", margin: "0 auto", paddingBottom: "3rem" }}>
@@ -598,22 +717,46 @@ export default function ScoresClient({
               </div>
             </div>
 
-            <button
-              onClick={() => handleResetAll(selectedUser.id)}
-              disabled={isResetting || selectedUser.attempts.length === 0}
-              style={{
-                background: "var(--danger)",
-                color: "white",
-                border: "none",
-                padding: "10px 16px",
-                borderRadius: "10px",
-                fontWeight: "700",
-                cursor: selectedUser.attempts.length === 0 ? "not-allowed" : "pointer",
-                opacity: selectedUser.attempts.length === 0 ? 0.5 : 1,
-              }}
-            >
-              Reset Seluruh Riwayat ({selectedUser.attempts.length})
-            </button>
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+              {selectedUser.attempts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleExportSingleRaport(selectedUser)}
+                  disabled={exportingUserId === selectedUser.id}
+                  style={{
+                    background: "#0F766E",
+                    color: "white",
+                    border: "none",
+                    padding: "10px 16px",
+                    borderRadius: "10px",
+                    fontWeight: "700",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "7px",
+                    cursor: exportingUserId === selectedUser.id ? "wait" : "pointer",
+                  }}
+                >
+                  <Download size={16} />{" "}
+                  {exportingUserId === selectedUser.id ? "Menyiapkan..." : "Unduh Raport PDF"}
+                </button>
+              )}
+              <button
+                onClick={() => handleResetAll(selectedUser.id)}
+                disabled={isResetting || selectedUser.attempts.length === 0}
+                style={{
+                  background: "var(--danger)",
+                  color: "white",
+                  border: "none",
+                  padding: "10px 16px",
+                  borderRadius: "10px",
+                  fontWeight: "700",
+                  cursor: selectedUser.attempts.length === 0 ? "not-allowed" : "pointer",
+                  opacity: selectedUser.attempts.length === 0 ? 0.5 : 1,
+                }}
+              >
+                Reset Seluruh Riwayat ({selectedUser.attempts.length})
+              </button>
+            </div>
           </div>
         </div>
 
@@ -724,6 +867,32 @@ export default function ScoresClient({
                         </span>
                       </div>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleExportSingleRaport(selectedUser, attempt)}
+                      disabled={exportingUserId === `${selectedUser.id}:${attempt.attemptId}`}
+                      style={{
+                        background: "#0F766E",
+                        border: "none",
+                        color: "white",
+                        padding: "8px 13px",
+                        borderRadius: "8px",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        fontWeight: "700",
+                        cursor:
+                          exportingUserId === `${selectedUser.id}:${attempt.attemptId}`
+                            ? "wait"
+                            : "pointer",
+                      }}
+                    >
+                      <Download size={15} />{" "}
+                      {exportingUserId === `${selectedUser.id}:${attempt.attemptId}`
+                        ? "Menyiapkan..."
+                        : "Raport PDF"}
+                    </button>
 
                     <button
                       onClick={() => handleResetSingle(attempt.attemptId, selectedUser.id)}
@@ -887,6 +1056,35 @@ export default function ScoresClient({
           >
             <FileText size={16} />{" "}
             {exportingType === "PDF" ? "Menyiapkan PDF..." : "Export PDF"}
+          </button>
+          <button
+            type="button"
+            disabled={exportingType !== null || participatingStudents.length === 0}
+            onClick={handleExportAllRaports}
+            title="Unduh raport individual seluruh peserta dalam satu file PDF"
+            style={{
+              background: "#0F766E",
+              color: "white",
+              border: "none",
+              padding: "10px 16px",
+              borderRadius: "10px",
+              fontWeight: "800",
+              fontSize: "0.86rem",
+              cursor:
+                exportingType === "RAPORT_ALL"
+                  ? "wait"
+                  : participatingStudents.length === 0
+                  ? "not-allowed"
+                  : "pointer",
+              opacity: participatingStudents.length === 0 ? 0.55 : 1,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "7px",
+              boxShadow: "0 8px 18px -6px rgba(15, 118, 110, 0.55)",
+            }}
+          >
+            <Download size={16} />{" "}
+            {exportingType === "RAPORT_ALL" ? "Menyiapkan..." : "Raport Semua (PDF)"}
           </button>
         </div>
       </div>
@@ -1382,24 +1580,59 @@ export default function ScoresClient({
                           )}
                         </td>
                         <td style={{ padding: "13px 15px", textAlign: "center" }}>
-                          <button
-                            onClick={() => setSelectedUserId(u.id)}
-                            style={{
-                              background: "white",
-                              border: "1px solid #CBD5E1",
-                              padding: "7px 12px",
-                              borderRadius: "8px",
-                              cursor: "pointer",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px",
-                              fontSize: "0.82rem",
-                              fontWeight: "700",
-                              color: "#0F172A",
-                            }}
-                          >
-                            <Info size={14} /> Detail &amp; Subtes
-                          </button>
+                          <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <button
+                              onClick={() => setSelectedUserId(u.id)}
+                              style={{
+                                background: "white",
+                                border: "1px solid #CBD5E1",
+                                padding: "7px 10px",
+                                borderRadius: "8px",
+                                cursor: "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                fontSize: "0.8rem",
+                                fontWeight: "700",
+                                color: "#0F172A",
+                              }}
+                            >
+                              <Info size={14} /> Detail &amp; Subtes
+                            </button>
+                            <button
+                              type="button"
+                              disabled={numExams === 0 || exportingUserId === u.id}
+                              onClick={() =>
+                                handleExportSingleRaport(u, row.latestAttempt ?? undefined)
+                              }
+                              title={
+                                numExams > 0
+                                  ? `Unduh Raport PDF ${u.name}`
+                                  : "Peserta belum mengikuti ujian"
+                              }
+                              style={{
+                                background: numExams > 0 ? "#0F766E" : "#E2E8F0",
+                                border: "none",
+                                padding: "7px 10px",
+                                borderRadius: "8px",
+                                cursor:
+                                  exportingUserId === u.id
+                                    ? "wait"
+                                    : numExams > 0
+                                    ? "pointer"
+                                    : "not-allowed",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                fontSize: "0.8rem",
+                                fontWeight: "700",
+                                color: numExams > 0 ? "white" : "#94A3B8",
+                              }}
+                            >
+                              <Download size={13} />{" "}
+                              {exportingUserId === u.id ? "..." : "Raport"}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1462,21 +1695,49 @@ export default function ScoresClient({
                         </span>
                       </td>
                       <td style={{ padding: "13px 15px", textAlign: "center" }}>
-                        <button
-                          onClick={() => setSelectedUserId(item.user.id)}
-                          style={{
-                            background: "white",
-                            border: "1px solid #CBD5E1",
-                            padding: "6px 11px",
-                            borderRadius: "8px",
-                            cursor: "pointer",
-                            fontSize: "0.8rem",
-                            fontWeight: "700",
-                            color: "#0F172A",
-                          }}
-                        >
-                          Detail
-                        </button>
+                        <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <button
+                            onClick={() => setSelectedUserId(item.user.id)}
+                            style={{
+                              background: "white",
+                              border: "1px solid #CBD5E1",
+                              padding: "6px 10px",
+                              borderRadius: "8px",
+                              cursor: "pointer",
+                              fontSize: "0.78rem",
+                              fontWeight: "700",
+                              color: "#0F172A",
+                            }}
+                          >
+                            Detail
+                          </button>
+                          <button
+                            type="button"
+                            disabled={exportingUserId === `${item.user.id}:${item.attempt.attemptId}`}
+                            onClick={() => handleExportSingleRaport(item.user, item.attempt)}
+                            style={{
+                              background: "#0F766E",
+                              border: "none",
+                              padding: "6px 10px",
+                              borderRadius: "8px",
+                              cursor:
+                                exportingUserId === `${item.user.id}:${item.attempt.attemptId}`
+                                  ? "wait"
+                                  : "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              fontSize: "0.78rem",
+                              fontWeight: "700",
+                              color: "white",
+                            }}
+                          >
+                            <Download size={13} />{" "}
+                            {exportingUserId === `${item.user.id}:${item.attempt.attemptId}`
+                              ? "..."
+                              : "Raport"}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))

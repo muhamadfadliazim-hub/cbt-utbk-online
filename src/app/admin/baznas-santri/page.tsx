@@ -5,15 +5,19 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { 
   SantriBaznas, 
+  SantriAttemptRecap,
   PesantrenProfile, 
   LogbookBimbingan, 
   AsnafCategory 
 } from "@/lib/baznasSeed";
 import {
   computeAttemptAnalytics,
+  downloadCombinedStudentRaportsPdf,
   downloadExcelWorkbook,
   downloadPdfReport,
+  downloadStudentRaportPdf,
   shortSubtestLabel,
+  StudentRaportPayload,
 } from "@/lib/tryoutAnalytics";
 
 interface TryoutSummaryStat {
@@ -45,7 +49,7 @@ import {
   Building2, Users, FileText, Award, BookOpen, 
   Calendar, CheckCircle2, Plus, Upload, FileSpreadsheet,
   Trash2, Printer, Search, ArrowUpRight, GraduationCap,
-  ShieldCheck, HelpCircle, AlertCircle, BarChart3, Clock, Eye, X
+  ShieldCheck, HelpCircle, AlertCircle, BarChart3, Clock, Eye, X, Download
 } from "lucide-react";
 
 export default function BaznasSantriPage() {
@@ -67,7 +71,8 @@ export default function BaznasSantriPage() {
   const [toScoreFilter, setToScoreFilter] = useState<"ALL" | "HIGH" | "MID" | "LOW">("ALL");
   const [toSortMode, setToSortMode] = useState<"SCORE_DESC" | "SCORE_ASC" | "LATEST" | "NAME_ASC">("SCORE_DESC");
   const [selectedSantriForTo, setSelectedSantriForTo] = useState<SantriBaznas | null>(null);
-  const [exportingToType, setExportingToType] = useState<"EXCEL" | "PDF" | null>(null);
+  const [exportingToType, setExportingToType] = useState<"EXCEL" | "PDF" | "RAPORT_ALL" | null>(null);
+  const [exportingSingleRaportId, setExportingSingleRaportId] = useState<string | null>(null);
 
   // Modals
   const [isAddSantriOpen, setIsAddSantriOpen] = useState(false);
@@ -534,6 +539,115 @@ export default function BaznasSantriPage() {
     } catch (err) {
       console.error("Export PDF BAZNAS gagal:", err);
       alert("Gagal membuat file PDF.");
+    } finally {
+      setExportingToType(null);
+    }
+  };
+
+  const buildBaznasStudentRaportPayload = (
+    santri: SantriBaznas,
+    specificAttempt?: SantriAttemptRecap
+  ): StudentRaportPayload => {
+    const participating = tryoutScopedSantri
+      .filter((item) => (item.tryoutScores?.length || 0) > 0)
+      .sort(
+        (a, b) =>
+          (b.latestScore ?? b.averageScore ?? 0) - (a.latestScore ?? a.averageScore ?? 0)
+      );
+    const cohortCount = participating.length;
+    const cohortAvg =
+      cohortCount > 0
+        ? Math.round(
+            participating.reduce(
+              (acc, item) => acc + (item.latestScore ?? item.averageScore ?? 0),
+              0
+            ) / cohortCount
+          )
+        : undefined;
+    const cohortHighest =
+      cohortCount > 0
+        ? participating[0].latestScore ?? participating[0].averageScore
+        : undefined;
+    const rankIdx = participating.findIndex((item) => item.id === santri.id);
+    const targetAttempt = specificAttempt || santri.attemptHistory?.[0];
+    const latestTryout = santri.tryoutScores?.[santri.tryoutScores.length - 1];
+    const totalScore = targetAttempt
+      ? targetAttempt.score
+      : santri.latestScore ?? latestTryout?.score ?? santri.averageScore ?? 0;
+
+    return {
+      id: santri.id,
+      name: santri.name,
+      identifierLabel: "NISN",
+      identifierValue: santri.nisn || "-",
+      kelas: santri.kelas || "-",
+      pesantrenName: profile?.namaPesantren || "Pesantren Binaan BAZNAS",
+      programLabel: `PROGRAM BEASISWA SANTRI BAZNAS • NSP ${profile?.nsp || "-"}`,
+      targetUniv1: santri.targetUniv1,
+      targetMajor1: santri.targetMajor1,
+      targetUniv2: santri.targetUniv2,
+      targetMajor2: santri.targetMajor2,
+      packageTitle: targetAttempt?.examTitle || latestTryout?.tryoutName || "Tryout UTBK-SNBT",
+      examType: targetAttempt?.examType,
+      dateIso: targetAttempt?.completedAt || latestTryout?.date || null,
+      totalScore,
+      isIRT: targetAttempt ? targetAttempt.isIRT : true,
+      subscores: (targetAttempt?.subscores || []).map((sub) => ({
+        category: sub.subject,
+        score: sub.score,
+        correctCount: sub.correct,
+        totalQuestions: sub.total,
+      })),
+      rank: rankIdx >= 0 ? rankIdx + 1 : undefined,
+      cohortCount: cohortCount > 0 ? cohortCount : undefined,
+      cohortAvg,
+      cohortHighest,
+    };
+  };
+
+  const handleExportSingleSantriRaport = async (
+    santri: SantriBaznas,
+    specificAttempt?: SantriAttemptRecap
+  ) => {
+    const busyKey = specificAttempt ? `${santri.id}:${specificAttempt.attemptId}` : santri.id;
+    setExportingSingleRaportId(busyKey);
+    try {
+      const payload = buildBaznasStudentRaportPayload(santri, specificAttempt);
+      const safeName = santri.name.trim().replace(/[^a-zA-Z0-9]+/g, "_");
+      const dateStr = new Date().toISOString().split("T")[0];
+      await downloadStudentRaportPdf({
+        filename: `Raport_${safeName}_${dateStr}.pdf`,
+        student: payload,
+        accentRgb: [6, 95, 70],
+        footerText: `Program Beasiswa Santri BAZNAS • ${profile?.namaPesantren || "AZ Academy CBT"}`,
+      });
+    } catch (err) {
+      console.error("Export Raport PDF Santri gagal:", err);
+      alert("Gagal membuat file Raport PDF santri.");
+    } finally {
+      setExportingSingleRaportId(null);
+    }
+  };
+
+  const handleExportAllSantriRaports = async () => {
+    const readySantri = filteredTryoutSantri.filter((s) => (s.tryoutScores?.length || 0) > 0);
+    if (readySantri.length === 0) {
+      alert("Belum ada santri yang memiliki riwayat nilai tryout pada filter ini.");
+      return;
+    }
+    setExportingToType("RAPORT_ALL");
+    try {
+      const payloads = readySantri.map((s) => buildBaznasStudentRaportPayload(s));
+      const dateStr = new Date().toISOString().split("T")[0];
+      await downloadCombinedStudentRaportsPdf({
+        filename: `Raport_Gabungan_${activePesantrenId || "pesantren"}_${dateStr}.pdf`,
+        students: payloads,
+        accentRgb: [6, 95, 70],
+        footerText: `Program Beasiswa Santri BAZNAS • ${profile?.namaPesantren || "AZ Academy CBT"}`,
+      });
+    } catch (err) {
+      console.error("Export Raport Gabungan BAZNAS gagal:", err);
+      alert("Gagal membuat file Raport Gabungan PDF.");
     } finally {
       setExportingToType(null);
     }
@@ -1291,6 +1405,39 @@ export default function BaznasSantriPage() {
                 <FileText size={14} />{" "}
                 {exportingToType === "PDF" ? "Menyiapkan..." : "PDF"}
               </button>
+              <button
+                type="button"
+                disabled={
+                  exportingToType !== null ||
+                  filteredTryoutSantri.every((s) => (s.tryoutScores?.length || 0) === 0)
+                }
+                onClick={handleExportAllSantriRaports}
+                title="Unduh raport individual seluruh santri sudah TO dalam satu file PDF"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: "none",
+                  background: "#0F766E",
+                  color: "white",
+                  fontSize: "0.82rem",
+                  fontWeight: "700",
+                  cursor:
+                    exportingToType === "RAPORT_ALL"
+                      ? "wait"
+                      : filteredTryoutSantri.every((s) => (s.tryoutScores?.length || 0) === 0)
+                      ? "not-allowed"
+                      : "pointer",
+                  opacity: filteredTryoutSantri.every((s) => (s.tryoutScores?.length || 0) === 0)
+                    ? 0.55
+                    : 1,
+                }}
+              >
+                <Download size={14} />{" "}
+                {exportingToType === "RAPORT_ALL" ? "Menyiapkan..." : "Raport Semua (PDF)"}
+              </button>
             </div>
           </div>
 
@@ -1304,7 +1451,7 @@ export default function BaznasSantriPage() {
                   <th style={{ padding: "12px 14px", textAlign: "center" }}>Skor Terakhir</th>
                   <th style={{ padding: "12px 14px", textAlign: "center" }}>Rata-rata</th>
                   <th style={{ padding: "12px 14px" }}>Evaluasi Kesiapan</th>
-                  <th style={{ padding: "12px 14px", textAlign: "center" }}>Rincian Subtes</th>
+                  <th style={{ padding: "12px 14px", textAlign: "center" }}>Subtes &amp; Raport</th>
                 </tr>
               </thead>
               <tbody>
@@ -1389,26 +1536,55 @@ export default function BaznasSantriPage() {
                           )}
                         </td>
                         <td style={{ padding: "12px 14px", textAlign: "center" }}>
-                          <button
-                            type="button"
-                            disabled={!hasTo}
-                            onClick={() => setSelectedSantriForTo(s)}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "6px",
-                              padding: "6px 12px",
-                              borderRadius: "8px",
-                              border: "1px solid #CBD5E1",
-                              background: hasTo ? "white" : "#F8FAFC",
-                              color: hasTo ? "#059669" : "#94A3B8",
-                              fontWeight: "700",
-                              fontSize: "0.8rem",
-                              cursor: hasTo ? "pointer" : "not-allowed",
-                            }}
-                          >
-                            <Eye size={14} /> Detail Subtes
-                          </button>
+                          <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              disabled={!hasTo}
+                              onClick={() => setSelectedSantriForTo(s)}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                padding: "6px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #CBD5E1",
+                                background: hasTo ? "white" : "#F8FAFC",
+                                color: hasTo ? "#059669" : "#94A3B8",
+                                fontWeight: "700",
+                                fontSize: "0.78rem",
+                                cursor: hasTo ? "pointer" : "not-allowed",
+                              }}
+                            >
+                              <Eye size={14} /> Detail Subtes
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!hasTo || exportingSingleRaportId === s.id}
+                              onClick={() => handleExportSingleSantriRaport(s)}
+                              title={hasTo ? `Unduh Raport PDF ${s.name}` : "Santri belum mengikuti TO"}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "5px",
+                                padding: "6px 10px",
+                                borderRadius: "8px",
+                                border: "none",
+                                background: hasTo ? "#0F766E" : "#E2E8F0",
+                                color: hasTo ? "white" : "#94A3B8",
+                                fontWeight: "700",
+                                fontSize: "0.78rem",
+                                cursor:
+                                  exportingSingleRaportId === s.id
+                                    ? "wait"
+                                    : hasTo
+                                    ? "pointer"
+                                    : "not-allowed",
+                              }}
+                            >
+                              <Download size={13} />{" "}
+                              {exportingSingleRaportId === s.id ? "..." : "Raport"}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1751,14 +1927,39 @@ export default function BaznasSantriPage() {
                   NISN: {selectedSantriForTo.nisn} • {selectedSantriForTo.kelas} • Target 1: <strong>{selectedSantriForTo.targetMajor1} ({selectedSantriForTo.targetUniv1})</strong>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedSantriForTo(null)}
-                style={{ background: "#F1F5F9", border: "none", borderRadius: "10px", padding: "8px", cursor: "pointer", color: "#475569" }}
-                aria-label="Tutup detail TO"
-              >
-                <X size={18} />
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                {(selectedSantriForTo.tryoutScores?.length || 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={exportingSingleRaportId === selectedSantriForTo.id}
+                    onClick={() => handleExportSingleSantriRaport(selectedSantriForTo)}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "8px 12px",
+                      borderRadius: "10px",
+                      border: "none",
+                      background: "#0F766E",
+                      color: "white",
+                      fontSize: "0.82rem",
+                      fontWeight: "700",
+                      cursor: exportingSingleRaportId === selectedSantriForTo.id ? "wait" : "pointer",
+                    }}
+                  >
+                    <Download size={14} />{" "}
+                    {exportingSingleRaportId === selectedSantriForTo.id ? "Menyiapkan..." : "Unduh Raport PDF"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedSantriForTo(null)}
+                  style={{ background: "#F1F5F9", border: "none", borderRadius: "10px", padding: "8px", cursor: "pointer", color: "#475569" }}
+                  aria-label="Tutup detail TO"
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
 
             {selectedSantriForTo.attemptHistory && selectedSantriForTo.attemptHistory.length > 0 ? (
@@ -1782,13 +1983,43 @@ export default function BaznasSantriPage() {
                         </div>
                       </div>
 
-                      <div style={{ textAlign: "right", background: "white", padding: "8px 14px", borderRadius: "12px", border: "1px solid #CBD5E1" }}>
-                        <div style={{ fontSize: "0.72rem", fontWeight: "700", color: "var(--text-muted)" }}>
-                          Skor {att.isIRT ? "IRT" : "Klasik"}
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                        <div style={{ textAlign: "right", background: "white", padding: "8px 14px", borderRadius: "12px", border: "1px solid #CBD5E1" }}>
+                          <div style={{ fontSize: "0.72rem", fontWeight: "700", color: "var(--text-muted)" }}>
+                            Skor {att.isIRT ? "IRT" : "Klasik"}
+                          </div>
+                          <div style={{ fontSize: "1.5rem", fontWeight: "800", color: "#059669", lineHeight: 1.1 }}>
+                            {att.score} <span style={{ fontSize: "0.8rem", fontWeight: "600", color: "var(--text-muted)" }}>/ {att.scaleMax}</span>
+                          </div>
                         </div>
-                        <div style={{ fontSize: "1.5rem", fontWeight: "800", color: "#059669", lineHeight: 1.1 }}>
-                          {att.score} <span style={{ fontSize: "0.8rem", fontWeight: "600", color: "var(--text-muted)" }}>/ {att.scaleMax}</span>
-                        </div>
+                        <button
+                          type="button"
+                          disabled={
+                            exportingSingleRaportId === `${selectedSantriForTo.id}:${att.attemptId}`
+                          }
+                          onClick={() => handleExportSingleSantriRaport(selectedSantriForTo, att)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "5px",
+                            padding: "8px 12px",
+                            borderRadius: "10px",
+                            border: "1px solid #0F766E",
+                            background: "white",
+                            color: "#0F766E",
+                            fontSize: "0.8rem",
+                            fontWeight: "700",
+                            cursor:
+                              exportingSingleRaportId === `${selectedSantriForTo.id}:${att.attemptId}`
+                                ? "wait"
+                                : "pointer",
+                          }}
+                        >
+                          <Download size={14} />{" "}
+                          {exportingSingleRaportId === `${selectedSantriForTo.id}:${att.attemptId}`
+                            ? "Menyiapkan..."
+                            : "Raport Sesi Ini"}
+                        </button>
                       </div>
                     </div>
 
@@ -1835,7 +2066,29 @@ export default function BaznasSantriPage() {
               </div>
             )}
 
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "20px" }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "20px", flexWrap: "wrap" }}>
+              {(selectedSantriForTo.tryoutScores?.length || 0) > 0 && (
+                <button
+                  type="button"
+                  disabled={exportingSingleRaportId === selectedSantriForTo.id}
+                  onClick={() => handleExportSingleSantriRaport(selectedSantriForTo)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    padding: "10px 16px",
+                    borderRadius: "10px",
+                    background: "#0F766E",
+                    color: "white",
+                    border: "none",
+                    cursor: exportingSingleRaportId === selectedSantriForTo.id ? "wait" : "pointer",
+                    fontWeight: "700",
+                  }}
+                >
+                  <Download size={15} />{" "}
+                  {exportingSingleRaportId === selectedSantriForTo.id ? "Menyiapkan..." : "Unduh Raport PDF"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedSantriForTo(null)}
